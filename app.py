@@ -200,18 +200,46 @@ def load_sheet():
 def analyze(df, polygons, crs):
     df = df.copy().reset_index(drop=True)
     df.columns = df.columns.astype(str).str.strip()
+    headers = list(df.columns)
+    if headers.count('Address') == 2:
+        second = headers.index('Address', headers.index('Address') + 1)
+        headers[second] = 'Geocoded Address'
+    elif 'Address.1' in headers and 'Geocoded Address' not in headers:
+        headers[headers.index('Address.1')] = 'Geocoded Address'
+    df.columns = headers
     if not df.columns.is_unique:
         raise ValueError('Duplicate column names in the address table.')
-    if not {'Address', 'X', 'Y'}.issubset(df.columns):
-        raise ValueError('The sheet must contain Address, X, and Y columns.')
-    x = pd.to_numeric(df['X'], errors='coerce')
-    y = pd.to_numeric(df['Y'], errors='coerce')
+    if 'Address' not in df:
+        raise ValueError('Missing Address column.')
+    crs = crs.strip()
+    if {'Longitude', 'Latitude'}.issubset(df.columns):
+        xcol, ycol = 'Longitude', 'Latitude'
+        crs = 'EPSG:4326'
+    elif {'X', 'Y'}.issubset(df.columns):
+        xcol, ycol = 'X', 'Y'
+    else:
+        raise ValueError('Provide X and Y or Longitude and Latitude.')
+    x = pd.to_numeric(df[xcol], errors='coerce')
+    y = pd.to_numeric(df[ycol], errors='coerce')
     valid = np.isfinite(x) & np.isfinite(y)
-    if crs.upper() == 'EPSG:4326':
-        valid &= x.between(-180, 180) & y.between(-90, 90)
     points = gpd.GeoDataFrame(index=df.index[valid],
         geometry=gpd.points_from_xy(x[valid], y[valid]), crs=crs).to_crs('EPSG:4326')
-    points = points.loc[points.geometry.x.between(-180, 180) & points.geometry.y.between(-90, 90)]
+    # Check the actual map coordinates before any spatial join or map fit.
+    lon, lat = points.geometry.x, points.geometry.y
+    def regional(lng, latitude):
+        return lng.between(-84, -74) & latitude.between(35, 40)
+    normal = regional(lon, lat)
+    reverse = regional(lat, lon)
+    points = points.loc[normal | reverse].copy()
+    idx = points.index
+    points.geometry = gpd.points_from_xy(
+        lon.mask(reverse, lat).loc[idx], lat.mask(reverse, lon).loc[idx], crs='EPSG:4326')
+    df['Map latitude'] = points.geometry.y
+    df['Map longitude'] = points.geometry.x
+    df['Coordinate check'] = 'Missing or invalid'
+    df.loc[valid, 'Coordinate check'] = 'Outside Virginia region'
+    df.loc[normal[normal].index, 'Coordinate check'] = 'OK'
+    df.loc[reverse[reverse].index, 'Coordinate check'] = 'Reversed pair corrected'
     for label, layer in polygons.items():
         df[label] = 'Invalid Coordinates'
         df.loc[points.index, label] = 'No'
@@ -233,7 +261,7 @@ def run():
     if st.sidebar.button('Refresh Google Sheet'):
         st.session_state.pop('sheet_data', None)
         st.rerun()
-    crs = st.sidebar.text_input('Address CRS', 'EPSG:4326', help='WGS84: X = longitude, Y = latitude')
+    crs = st.sidebar.text_input('Address CRS', 'EPSG:4326', help='WGS84 Virginia X/Y pairs are automatically ordered. Projected inputs use X = easting and Y = northing.')
     try:
         if upload is not None:
             df = pd.read_csv(upload, dtype=str, keep_default_na=False)
@@ -254,7 +282,7 @@ def run():
     for i, label in enumerate(LAYERS, 1):
         metrics[i].metric(label, int(results[label].eq('Yes').sum()))
     if len(points) != len(results):
-        st.warning(f'{len(results)-len(points)} records have missing or invalid coordinates.')
+        st.warning(f'{len(results)-len(points)} records excluded from mapping and analysis. See Coordinate check for details.')
     if len(points) and not (points.geometry.x.between(-84, -74) & points.geometry.y.between(35, 40)).all():
         st.warning('Some coordinates are outside the Virginia region. Check X/Y order and CRS.')
     filtered = results.copy()
@@ -268,8 +296,8 @@ def run():
     visible = points.loc[points.index.intersection(filtered.index)]
     chosen = st.selectbox('Zoom to address', [None] + visible.index.tolist(),
         format_func=lambda i: 'Virginia overview' if i is None else f'{results.at[i, "Address"]} (row {i+2})')
-    zoom_all = st.checkbox('Fit map to all matching addresses', value=False, disabled=chosen is not None)
-    m = folium.Map(location=[37.5, -79], zoom_start=7, tiles=None, control_scale=True)
+    zoom_all = st.checkbox('Fit map to all matching addresses', value=True, disabled=chosen is not None)
+    m = folium.Map(location=[37.5, -79], zoom_start=7, min_zoom=6, tiles=None, control_scale=True)
     folium.TileLayer(tiles='https://tile.openstreetmap.org/{z}/{x}/{y}.png',
         attr='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
         name='OpenStreetMap', max_zoom=19).add_to(m)
@@ -298,8 +326,9 @@ def run():
     else:
         m.fit_bounds([[36.50,-83.70],[39.50,-75.10]],max_zoom=8)
     folium.LayerControl(collapsed=False).add_to(m)
-    st.caption('The map opens at the Virginia statewide extent. Select an address or enable Fit map to all matching addresses to zoom in.')
-    st.subheader('Interactive GIS map')
+    st.caption('Select an address to zoom in or turn off automatic fitting for a statewide overview.')
+    st.subheader('Interactive GIS map · VA 2.1')
+    st.caption(f'{len(visible)} mapped after filters · {results["Coordinate check"].eq("Reversed pair corrected").sum()} corrected in full sheet · {len(results)-len(points)} excluded in full sheet')
     map_html = m.get_root().render()
     components.html(map_html, height=600, scrolling=False)
     st.download_button('Download interactive map (HTML)', map_html.encode('utf-8'),
