@@ -13,7 +13,7 @@ import requests
 import streamlit as st
 from google.auth.transport.requests import AuthorizedSession
 from google.oauth2 import service_account
-from streamlit_folium import st_folium
+import streamlit.components.v1 as components
 
 FOLDER_ID = '1iTYZUMb0jbLWGiWgW-84m7YHfw7vbwfH'
 SHEET_ID = '1cHTUx1Y0Mel7rVbrM7od1TuPO4DH9T_WsvyHNn8gPx4'
@@ -292,7 +292,11 @@ def run():
         xmin,ymin,xmax,ymax = visible.total_bounds
         m.fit_bounds([[ymin,xmin],[ymax,xmax]],max_zoom=12)
     folium.LayerControl(collapsed=False).add_to(m)
-    st_folium(m, use_container_width=True, height=550, returned_objects=[])
+    st.subheader('Interactive GIS map')
+    map_html = m.get_root().render()
+    components.html(map_html, height=600, scrolling=False)
+    st.download_button('Download interactive map (HTML)', map_html.encode('utf-8'),
+                       file_name='Virginia_GIS_Map.html', mime='text/html')
     st.caption('County boundaries: U.S. Census Bureau, 2024 TIGER/Line. Display polygons are simplified for map speed only; intersection calculations use full-resolution repaired geometries.')
     st.subheader('Spatial analysis results')
     st.caption(f'{len(filtered):,} of {len(results):,} records')
