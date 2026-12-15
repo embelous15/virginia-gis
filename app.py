@@ -267,8 +267,12 @@ def run():
             filtered = filtered[filtered[label].eq(choice)]
     visible = points.loc[points.index.intersection(filtered.index)]
     chosen = st.selectbox('Zoom to address', [None] + visible.index.tolist(),
-        format_func=lambda i: 'All matching addresses' if i is None else f'{results.at[i, "Address"]} (row {i+2})')
-    m = folium.Map(location=[37.5, -79], zoom_start=7, tiles='CartoDB positron', control_scale=True)
+        format_func=lambda i: 'Virginia overview' if i is None else f'{results.at[i, "Address"]} (row {i+2})')
+    zoom_all = st.checkbox('Fit map to all matching addresses', value=False, disabled=chosen is not None)
+    m = folium.Map(location=[37.5, -79], zoom_start=7, tiles=None, control_scale=True)
+    folium.TileLayer(tiles='https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+        attr='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+        name='OpenStreetMap', max_zoom=19).add_to(m)
     if counties:
         folium.GeoJson(counties, name='Virginia county boundaries',
             style_function=lambda _: {'color':'#555555','weight':1,'fillOpacity':0}).add_to(m)
@@ -279,7 +283,7 @@ def run():
     for i, row in visible.iterrows():
         record = results.loc[i]
         address = html.escape(str(record.Address))
-        popup = '<b>' + address + '</b><hr>' + '<br>'.join(
+        popup = '<b>' + address + '</b><br>' + f'Longitude: {row.geometry.x:.6f}, Latitude: {row.geometry.y:.6f}<hr>' + '<br>'.join(
             f'{html.escape(label)}: <b>{html.escape(str(record[label]))}</b>' for label in LAYERS)
         folium.CircleMarker([row.geometry.y, row.geometry.x], radius=9 if chosen == i else 5,
             color='#e4a11b' if chosen == i else '#922b21', weight=2, fill=True, fill_opacity=0.9,
@@ -288,10 +292,13 @@ def run():
         p = points.loc[chosen].geometry
         m.location = [p.y,p.x]
         m.options['zoom'] = 14
-    elif not visible.empty:
+    elif zoom_all and not visible.empty:
         xmin,ymin,xmax,ymax = visible.total_bounds
         m.fit_bounds([[ymin,xmin],[ymax,xmax]],max_zoom=12)
+    else:
+        m.fit_bounds([[36.50,-83.70],[39.50,-75.10]],max_zoom=8)
     folium.LayerControl(collapsed=False).add_to(m)
+    st.caption('The map opens at the Virginia statewide extent. Select an address or enable Fit map to all matching addresses to zoom in.')
     st.subheader('Interactive GIS map')
     map_html = m.get_root().render()
     components.html(map_html, height=600, scrolling=False)
